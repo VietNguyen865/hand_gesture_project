@@ -1,16 +1,12 @@
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Union
-
 import cv2
 import numpy as np
 import pandas as pd
-
 if __package__:
     from . import config
 else:
     import config
-
-
 PathLike = Union[str, Path]
 LABEL_COLUMNS = (
     "image_path", "source_video", "gesture", "participant_id", "session_id",
@@ -64,7 +60,6 @@ def extract_frames(
     end_frame: Optional[int] = None,
     max_frames: Optional[int] = config.MAX_FRAMES_PER_VIDEO,
 ) -> List[Path]:
-
     if gesture not in config.GESTURE_CLASSES:
         raise ValueError(f"Unknown gesture: {gesture}")
     if view_angle not in (*config.VIEW_ANGLES, None):
@@ -77,12 +72,10 @@ def extract_frames(
         raise ValueError("end_frame must be greater than start_frame.")
     if max_frames is not None and max_frames < 1:
         raise ValueError("max_frames must be positive or None.")
-
     video_path = Path(video_path)
     frame_dir = Path(output_dir) / video_path.stem
     if frame_dir.exists() and any(frame_dir.iterdir()):
         raise FileExistsError(f"Output folder is not empty: {frame_dir}")
-
     capture = cv2.VideoCapture(str(video_path))
     saved_paths = []
     try:
@@ -101,7 +94,6 @@ def extract_frames(
                 success, encoded = cv2.imencode(".jpg", frame)
                 if not success:
                     raise OSError(f"Cannot encode frame: {image_path}")
-                # Binary file access also supports Vietnamese paths on Windows.
                 with image_path.open("xb") as image_file:
                     image_file.write(encoded.tobytes())
                 saved_paths.append(image_path)

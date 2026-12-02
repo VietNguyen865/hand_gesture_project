@@ -1,0 +1,9 @@
+# Local MANUS-HaGRID source data (large tar shards and metadata)
+data/manus_hagrid/
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+.venv/
+.ipynb_checkpoints/
+results/previous_outputs/

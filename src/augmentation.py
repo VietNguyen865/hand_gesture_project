@@ -5,7 +5,6 @@ import numpy as np
 def _check_image(image):
     if not isinstance(image, np.ndarray) or image.size == 0:
         raise ValueError("image phải là mảng NumPy không rỗng.")
-
     if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
         raise ValueError("image phải là ảnh BGR uint8 có dạng H x W x 3.")
 
@@ -63,7 +62,6 @@ def random_scale(image, scale_range=(0.9, 1.1), rng=None):
     height, width = image.shape[:2]
     center = ((width - 1) / 2, (height - 1) / 2)
     matrix = cv2.getRotationMatrix2D(center, 0, scale)
-
     return cv2.warpAffine(
         image,
         matrix,
@@ -85,7 +83,6 @@ def random_shear(image, shear_range=(-0.15, 0.15), rng=None):
         [1, shear, -shear * (height - 1) / 2],
         [0, 1, 0],
     ])
-
     return cv2.warpAffine(
         image,
         matrix,
