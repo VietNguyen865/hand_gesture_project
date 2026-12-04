@@ -1,68 +1,128 @@
-# Hand Gesture Recognition — Computer Vision giữa kỳ
+# Hand Gesture Recognition for Slide Control
 
-Nhận dạng năm lớp `thumbs_up`, `thumbs_down`, `stop_palm`, `ok`, `other` từ ảnh MANUS-HaGRID V1 đã crop theo bbox. Notebook 01 dùng baseline raw HSV, notebook 02 dùng raw Lab, notebook 03 dùng raw RGB và raw gray. Mỗi baseline resize ảnh crop bbox về 32×32 rồi trải phẳng pixel. Hai nhánh xử lý ảnh trong mỗi notebook dùng HOG; mọi nhánh đều thử SVM, kNN và Softmax (logistic regression đa lớp).
+Dự án giữa kỳ môn Computer Vision: phân loại năm cử chỉ tay từ ảnh MANUS-HaGRID V1 đã crop theo bounding box. Nhóm khảo sát các pipeline xử lý ảnh cổ điển, HOG và baseline raw pixel; mỗi pipeline được đánh giá bằng SVM, kNN và Softmax.
 
-## Cấu trúc
+## Bài toán và phạm vi
+
+Năm nhãn trong dự án:
+
+| Nhãn | Ý nghĩa / hành động dự kiến |
+|---|---|
+| `thumbs_up` | Chuyển slide tiếp |
+| `thumbs_down` | Quay lại slide trước |
+| `stop_palm` | Dừng trình chiếu |
+| `ok` | Tiếp tục trình chiếu |
+| `other` | Không phát lệnh |
+
+Giữa kỳ tập trung phân loại ảnh tay đã crop bằng bbox có sẵn. Nhóm chưa phát hiện tay từ ảnh toàn cảnh, xử lý webcam liên tục hoặc điều khiển ứng dụng trình chiếu thực tế.
+
+## Cấu trúc dự án
 
 ```text
 hand_gesture_project/
 ├── data/
-│   ├── manus_hagrid/               nguồn tải về; không commit
+│   ├── manus_hagrid/                 # dữ liệu tải cục bộ, không commit
 │   └── metadata/
 │       └── person1_hagrid_v1_seed42_splits.csv
 ├── src/
-│   ├── config.py                   nhãn và tham số mặc định
-│   ├── dataset.py                  tạo/đọc split và crop bbox từ tar
-│   ├── preprocessing.py            màu, lọc, resize, gamma
-│   ├── segmentation.py             Region Growing, K-means, Lab chroma, Canny, morphology, contour
-│   ├── features.py                 HOG và vector raw HSV, Lab, RGB, gray
-│   ├── models.py                   SVM, kNN, Softmax và metric
-│   ├── augmentation.py             biến đổi hình học tùy chọn
-│   ├── data_utils.py               tiện ích dữ liệu video cũ, không dùng giữa kỳ
+│   ├── config.py                     # nhãn và cấu hình chung
+│   ├── dataset.py                    # đọc manifest, shard và crop bbox
+│   ├── preprocessing.py              # đổi màu, resize, lọc, adaptive gamma
+│   ├── segmentation.py               # Region Growing, K-means, Canny, mask
+│   ├── features.py                   # HOG và raw pixel features
+│   ├── models.py                     # SVM, kNN, Softmax
+│   ├── augmentation.py               # phép biến đổi ảnh
+│   ├── data_utils.py                 # tiện ích dữ liệu video dùng cho mở rộng
 │   └── __init__.py
 ├── experiments/
 │   ├── 01_person1_hsv_v_gamma.ipynb
 │   ├── 02_person2_lab_kmeans.ipynb
 │   └── 03_person3_hog_canny.ipynb
-├── results/previous_outputs/       bản notebook cũ để xem output, không chạy
 ├── requirements.txt
+├── .gitignore
 └── README.md
 ```
 
+## Dữ liệu và cách chia
+
+Nguồn: [QFun/MANUS-HaGRID](https://huggingface.co/datasets/QFun/MANUS-HaGRID), subset HaGRID V1. Notebook lấy ảnh `full_rgb.png` và bbox từ metadata để crop tay; các hướng dùng chung danh sách mẫu.
+
+| Split thực nghiệm | Số ảnh | Mỗi lớp |
+|---|---:|---:|
+| Train | 2.000 | 400 |
+| Validation | 500 | 100 |
+| Test | 1.000 | 200 |
+| **Tổng** | **3.500** | **700** |
+
+`data/metadata/person1_hagrid_v1_seed42_splits.csv` lưu sample ID, nhãn, split và tọa độ crop để cả nhóm dùng cùng dữ liệu. File CSV được đưa lên GitHub; các shard lớn không được commit. `other` gộp các cử chỉ ngoài bốn lớp mục tiêu.
+
 ## Cài đặt và tải dữ liệu
 
-Mở PowerShell tại thư mục gốc repo rồi chạy:
+Mở PowerShell tại thư mục gốc repo:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
 pip install -r requirements.txt
-hf download QFun/MANUS-HaGRID --repo-type dataset --include "data/hagrid_v1/train/*.tar" --include "data/hagrid_v1/test/*.tar" --include "metadata/hagrid_v1_manifest.parquet" --include "HaGRID_V1_train_prompt.jsonl" --local-dir "data/manus_hagrid"
+```
+
+Nếu chưa có lệnh `hf`, cài Hugging Face CLI:
+
+```powershell
+python -m pip install -U huggingface_hub
+```
+
+Tải shard và metadata cần thiết vào thư mục bị Git bỏ qua:
+
+```powershell
+hf download QFun/MANUS-HaGRID --repo-type dataset `
+  --include "data/hagrid_v1/train/*.tar" `
+  --include "data/hagrid_v1/test/*.tar" `
+  --include "metadata/hagrid_v1_manifest.parquet" `
+  --include "HaGRID_V1_train_prompt.jsonl" `
+  --local-dir "data/manus_hagrid"
+```
+
+Không cần giải nén `.tar`. Sau khi tải, kiểm tra thư mục `data/manus_hagrid` có shard train/test và metadata. Đọc điều khoản sử dụng trên dataset card trước khi chia sẻ dữ liệu.
+
+## Chạy notebook
+
+```powershell
 python -m notebook
 ```
 
-Không giải nén `.tar`. Nguồn: [QFun/MANUS-HaGRID](https://huggingface.co/datasets/QFun/MANUS-HaGRID), subset `hagrid_v1`. Dữ liệu rất lớn; tải một lần cho mỗi máy. Xem giấy phép trên dataset card trước khi chia sẻ.
+Mở notebook từ thư mục repo và chọn **Restart Kernel → Run All**. Lần chạy đầu có thể lâu do đọc shard, crop ảnh và khảo sát tham số. Nếu vừa thay đổi mã trong `src`, restart kernel để Python nạp module mới. Lưu notebook sau khi chạy để output phản ánh mã hiện tại.
 
-## Split dùng chung
+## Ba hướng thực nghiệm
 
-`src.dataset.load_shared_manifest()` đọc `data/metadata/person1_hagrid_v1_seed42_splits.csv`. Nếu thiếu, nó tạo lại từ manifest và prompt gốc với seed 42. Có 2.000 train, 500 validation, 1.000 official test, mỗi split cân bằng năm lớp. `other` gộp cử chỉ ngoài bốn lệnh. Các thành viên nên commit/chia sẻ file CSV này để bảo đảm đúng cùng sample ID. Crop dùng ảnh `full_rgb.png`, tọa độ bbox và padding 5% trong CSV. Không cần `hand_rgb` hay giải nén shard.
+| Notebook | Pipeline xử lý ảnh | Baseline raw pixel |
+|---|---|---|
+| 01 – Người 1 | HSV/V → gamma bật/tắt → Region Growing → morphology → HOG trên mask | Raw HSV |
+| 02 – Người 2 | Lab → K-means → morphology; so sánh mask cơ bản và lọc chroma → HOG trên mask | Raw Lab |
+| 03 – Người 3 | HOG trực tiếp trên ảnh xám; Canny → mask → HOG | Raw RGB và raw gray |
 
-Chạy ba notebook từ project hoặc thư mục `experiments` theo thứ tự bất kỳ. Mỗi notebook hiển thị sáu ảnh ở các bước quan trọng, chọn tham số bằng validation rồi đánh giá official test một lần. Output cũ trong `results/previous_outputs` là kết quả của code trước khi sửa; **hãy Run All notebook hiện tại trước khi trích số liệu báo cáo**.
+Baseline raw resize crop về 32×32, chuyển sang hệ màu tương ứng, trải phẳng và chuẩn hóa pixel. Baseline không dùng phân đoạn hoặc HOG. Mỗi pipeline thử SVM, kNN và Softmax; tham số chọn trên validation trước khi đánh giá test.
 
-## Các bước của ba người
+### HOG và hình trực quan
 
-1. Người 1: gamma tắt + Region Growing + HOG; adaptive gamma + Region Growing + HOG; raw HSV pixels.
-2. Người 2: Lab + K-means + HOG; Lab + K-means + lọc chroma + HOG; raw Lab pixels.
-3. Người 3: HOG grayscale; Canny + HOG mask; raw RGB pixels; raw gray pixels. Mỗi phương pháp chạy cả ba model.
+Notebook khảo sát kích thước ảnh, cell và số bin. `8 bin` là cấu hình thử nghiệm bổ sung; cấu hình tham chiếu theo lab là **9 bin, cell 8×8 pixel, block 2×2 cell**. Các cell trực quan vẽ hướng gradient theo cell để minh họa; descriptor huấn luyện vẫn do `cv2.HOGDescriptor` tính.
 
-Macro-F1 và confusion matrix dùng để so sánh. Không dùng test chọn ngưỡng, K, gamma hay model. Không báo IoU/Dice vì không có ground-truth mask. Phân loại crop bbox chưa phải phát hiện bàn tay trong ảnh toàn cảnh. Phần webcam/slide là phạm vi phát triển sau.
+## Đánh giá và giới hạn
 
-Cuối notebook 01 và 02 có bảng ba phương pháp × ba mô hình; notebook 03 có bảng bốn phương pháp × ba mô hình. Bảng gồm test accuracy và test macro-F1. Baseline pixel chỉ resize ảnh crop bbox, chuyển hệ màu tương ứng rồi trải phẳng; nó không dùng gamma, segmentation, Canny hay HOG. Các baseline giúp so sánh pipeline xử lý ảnh với việc dùng trực tiếp giá trị pixel.
+- Dùng macro-F1 trên validation để chọn cấu hình; không dùng test để tune.
+- Báo cáo accuracy, macro-F1, confusion matrix, lỗi theo lớp và thời gian xử lý.
+- Phân tích riêng trường hợp `other` bị nhận thành cử chỉ điều khiển.
+- Không có mask ground truth nên không báo IoU/Dice; nhận xét mask bằng ảnh là đánh giá định tính.
+- Thời gian đo trên ảnh đã crop bbox, chưa gồm webcam hoặc phát hiện tay trên ảnh toàn cảnh.
+- Foreground ratio hỗ trợ quan sát mask, không thay thế metric phân đoạn có ground truth.
 
-## Cách đọc các thí nghiệm mới
+## Trước khi đưa kết quả vào báo cáo
 
-Khởi động kernel mới rồi chạy `Restart & Run All` cho từng notebook. Notebook 01 thử lọc ảnh; adaptive gamma với `target` và `gamma_max` (gồm nhánh tắt gamma); Region Growing với tolerance và connectivity; morphology, diện tích component; HOG; rồi SVM/kNN/Softmax. Notebook 02 thử resize, bộ lọc, tỷ lệ vùng lấy màu Lab tham chiếu, số cụm K, morphology, diện tích component và HOG; sau đó tune ngưỡng chroma `C = sqrt((a−128)² + (b−128)²)` và chạy ba model cho cả hai nhánh. Notebook 03 tune riêng HOG grayscale và nhánh Canny (resize, hai ngưỡng, Gaussian, closing, diện tích component/contour, HOG), rồi tune ba model cho mỗi nhánh.
+Output đã lưu có thể thuộc lần chạy cũ. Sau khi mã, dữ liệu hoặc tham số thay đổi, restart kernel và chạy lại notebook liên quan; kiểm tra các cell raw pixel, HOG và bảng tổng hợp cuối không lỗi. Chỉ trích số liệu từ lần chạy hiện tại.
 
-Mỗi sweep nhanh dùng tập con cân bằng của train/validation; các tổ hợp dẫn đầu quan trọng được kiểm tra lại trên toàn bộ 2.000 train/500 validation. `macro_f1` trong bảng là căn cứ chọn tham số; hình sáu ảnh giúp phát hiện mask sai. "Tốt nhất" chỉ có nghĩa là tốt nhất trong các giá trị đã thử. Không dùng 1.000 ảnh test để điều chỉnh cấu hình. Các phép thử Lab + K-means và nhiều cấu hình HOG có thể chạy lâu; output cũ trong `results/previous_outputs` không đại diện cho code mới.
+Notebook 01 có phép đối chứng gamma on/off với cấu hình cố định để xem riêng ảnh hưởng gamma; bảng tune model riêng so sánh các hệ thống đã chọn tham số riêng. Không quy chênh lệch giữa hai pipeline cho riêng một bước nếu các bước khác cũng thay đổi.
 
-Notebook 01 giữ các sweep và hình gamma để khảo sát, nhưng phần train/validation/test cuối đã khóa về cấu hình cũ: resize 224, Median 3×3, Region Growing tolerance 36/connectivity 4, opening 3, min_area 10, HOG 96/cell 8/9 bins. Nhánh adaptive dùng `target=0.45`, `gamma_max=1.6`; nhánh off dùng cùng tham số còn lại. Sweep `gamma_max=1.0/1.6/2.2` và biểu đồ 50 ảnh validation là phần khảo sát, không thay cấu hình cuối. Bảng validation và bảng test ghép cặp dùng cùng SVM C=10; hai nhánh cũng được tune model riêng để so sánh hệ thống hoàn chỉnh. Notebook 02 giữ cả `K-means color` và `K-means + chroma` đến bảng test cuối; có thử `attempts=1/3/5` của K-means. Mỗi nhánh chạy SVM, kNN và Softmax trên cùng ảnh/split. Nếu lọc chroma làm mất tay hoặc điểm giảm, ghi nhận đó là kết quả thực nghiệm; không chọn nhánh theo điểm test.
+## Hướng phát triển cuối kỳ
+
+Nhóm dự kiến thử CNN/đặc trưng học sâu, rồi xây dựng luồng webcam gồm phát hiện và crop bàn tay, phân loại, ổn định dự đoán qua nhiều frame và ánh xạ nhãn sang thao tác slide. Cần kiểm thử trên video độc lập với nhiều người, điều kiện sáng và phông nền; đánh giá độ chính xác, độ trễ và lệnh kích hoạt nhầm.
