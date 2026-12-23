@@ -1,328 +1,128 @@
-# Hand Gesture Recognition for Human-Computer Interaction
+# Hand Gesture Recognition for Slide Control
 
-Project môn Computer Vision: nhận diện cử chỉ tay từ webcam để phát triển hệ thống điều khiển PowerPoint không chạm.
+Dự án giữa kỳ môn Computer Vision: phân loại năm cử chỉ tay từ ảnh MANUS-HaGRID V1 đã crop theo bounding box. Nhóm khảo sát các pipeline xử lý ảnh cổ điển, HOG và baseline raw pixel; mỗi pipeline được đánh giá bằng SVM, kNN và Softmax.
 
-## 1. Phạm vi giữa kỳ
+## Bài toán và phạm vi
 
-Trong giữa kỳ, nhóm tập trung vào pipeline Computer Vision cổ điển:
+Năm nhãn trong dự án:
 
-```text
-Ảnh `hand_rgb` đã crop theo bbox
-  -> Kiểm tra nhãn và split
-  -> Tiền xử lý (màu, gamma, lọc ảnh, resize)
-  -> HSV-V / Lab-K-means / Canny segmentation
-  -> Morphology và contour
-  -> Hu Moments / đặc trưng hình học hoặc HOG
-  -> SVM
-  -> Đánh giá macro-F1 và confusion matrix
-```
+| Nhãn | Ý nghĩa / hành động dự kiến |
+|---|---|
+| `thumbs_up` | Chuyển slide tiếp |
+| `thumbs_down` | Quay lại slide trước |
+| `stop_palm` | Dừng trình chiếu |
+| `ok` | Tiếp tục trình chiếu |
+| `other` | Không phát lệnh |
 
-Các phần CNN, xử lý theo thời gian, webcam real-time và điều khiển PowerPoint sẽ được phát triển ở cuối kỳ.
+Giữa kỳ tập trung phân loại ảnh tay đã crop bằng bbox có sẵn. Nhóm chưa phát hiện tay từ ảnh toàn cảnh, xử lý webcam liên tục hoặc điều khiển ứng dụng trình chiếu thực tế.
 
-## 2. Các lớp cử chỉ
-
-Giữa kỳ dùng các nhãn nguồn của MANUS-HaGRID và ánh xạ sang lệnh của project:
-
-| Nhãn MANUS-HaGRID | Nhãn project | Ý nghĩa/lệnh dự kiến |
-|---|---|---|
-| `like` | `thumbs_up` | Sang slide tiếp theo |
-| `dislike` | `thumbs_down` | Về slide trước |
-| `stop` | `stop_palm` | Tạm dừng trình chiếu |
-| `ok` | `ok` | Tiếp tục trình chiếu |
-| `no_gesture` | `other` | Không phát lệnh |
-
-`no_gesture` là trạng thái không có cử chỉ điều khiển hợp lệ; không nhất thiết là ảnh không có bàn tay. Giữ cả nhãn nguồn và nhãn project trong manifest để truy vết việc ánh xạ.
-
-## 3. Cấu trúc thư mục và dữ liệu
+## Cấu trúc dự án
 
 ```text
 hand_gesture_project/
-|
-|-- data/
-|   `-- manus_hagrid/            # Chỉ chứa dataset đã tải về
-|       |-- data/                # WebDataset shards
-|       |-- metadata/            # Manifest/schema đi kèm dataset
-|       |-- docs/                # Tài liệu đi kèm dataset, nếu tải
-|       `-- README.md            # Dataset card/ghi chú nguồn
-|
-|-- src/
-|   |-- __init__.py
-|   |-- config.py
-|   |-- data_utils.py
-|   |-- dataset.py               # Đọc shard/metadata và hand_rgb
-|   |-- preprocessing.py         # Màu, gamma, filtering, resize
-|   |-- augmentation.py
-|   |-- segmentation.py          # HSV-V, Lab K-means, Canny, morphology
-|   |-- features.py              # Hu/đặc trưng hình học và HOG
-|   |-- recognition.py           # SVM/k-NN
-|   |-- evaluation.py
-|   `-- pipeline.py
-|
-|-- experiments/
-|   |-- 01_person1_hsv_v_gamma.ipynb
-|   |-- 02_person2_lab_kmeans.ipynb
-|   `-- 03_person3_hog_canny.ipynb
-|
-|-- README.md
-|-- requirements.txt
-`-- .gitignore
+├── data/
+│   ├── manus_hagrid/                 # dữ liệu tải cục bộ, không commit
+│   └── metadata/
+│       └── person1_hagrid_v1_seed42_splits.csv
+├── src/
+│   ├── config.py                     # nhãn và cấu hình chung
+│   ├── dataset.py                    # đọc manifest, shard và crop bbox
+│   ├── preprocessing.py              # đổi màu, resize, lọc, adaptive gamma
+│   ├── segmentation.py               # Region Growing, K-means, Canny, mask
+│   ├── features.py                   # HOG và raw pixel features
+│   ├── models.py                     # SVM, kNN, Softmax
+│   ├── augmentation.py               # phép biến đổi ảnh
+│   ├── data_utils.py                 # tiện ích dữ liệu video dùng cho mở rộng
+│   └── __init__.py
+├── experiments/
+│   ├── 01_person1_hsv_v_gamma.ipynb
+│   ├── 02_person2_lab_kmeans.ipynb
+│   └── 03_person3_hog_canny.ipynb
+├── requirements.txt
+├── .gitignore
+└── README.md
 ```
 
-### Dataset đầu vào
+## Dữ liệu và cách chia
 
-Giữa kỳ dùng [QFun/MANUS-HaGRID](https://huggingface.co/datasets/QFun/MANUS-HaGRID). Thư mục `data/manus_hagrid/` chỉ chứa các file tải từ dataset. Không đặt dữ liệu phát sinh từ thí nghiệm vào `data/`.
+Nguồn: [QFun/MANUS-HaGRID](https://huggingface.co/datasets/QFun/MANUS-HaGRID), subset HaGRID V1. Notebook lấy ảnh `full_rgb.png` và bbox từ metadata để crop tay; các hướng dùng chung danh sách mẫu.
 
-Notebook/loader đọc `hand_rgb.png`, là ảnh bàn tay đã crop sẵn theo bbox, cùng nhãn và metadata của sample. Nhóm không crop lại từ `full_rgb` và không đánh giá bước hand detection trong phạm vi giữa kỳ. Kiểm tra `available_files` và chỉ dùng các mẫu có `hand_rgb`. Test của `hagrid_v1` không có hand RGB dùng được; test `hagrid_v2` có hand crop ở 7,911/7,916 mẫu. Chọn một cấu hình nhất quán, chẳng hạn `hagrid_v2`, và loại các mẫu thiếu crop.
+| Split thực nghiệm | Số ảnh | Mỗi lớp |
+|---|---:|---:|
+| Train | 2.000 | 400 |
+| Validation | 500 | 100 |
+| Test | 1.000 | 200 |
+| **Tổng** | **3.500** | **700** |
 
-Metadata đi kèm dataset ghi nhãn nguồn, split, đường dẫn sample và các modality có sẵn. Dùng train/test split của dataset; chỉ tách validation từ train. Ánh xạ nhãn nguồn `like`, `dislike`, `stop`, `ok`, `no_gesture` sang nhãn lệnh của project trong `config.py` hoặc loader.
+`data/metadata/person1_hagrid_v1_seed42_splits.csv` lưu sample ID, nhãn, split và tọa độ crop để cả nhóm dùng cùng dữ liệu. File CSV được đưa lên GitHub; các shard lớn không được commit. `other` gộp các cử chỉ ngoài bốn lớp mục tiêu.
 
-Không commit dataset shards lên GitHub. Giữ nguyên giấy phép và trích dẫn MANUS/HaGRID theo hướng dẫn của dataset.
+## Cài đặt và tải dữ liệu
 
-### Kết quả trung gian
+Mở PowerShell tại thư mục gốc repo:
 
-Ảnh crop đã có sẵn trong dataset. Mask, contour và feature được tạo trong notebook hoặc bộ nhớ khi chạy; không cần lưu thành các thư mục con dưới `data/`. Nếu cần xem lại kết quả, lưu hình/bảng trong output của notebook.
-
-## 4. Nhãn và ảnh đầu vào
-
-Các pipeline giữa kỳ nhận trực tiếp ảnh `hand_rgb` đã crop theo bbox và dùng nhãn/split đi kèm sample. Xem bảng ánh xạ nhãn nguồn sang lệnh của project ở mục 2.
-
-## 5. Chia dữ liệu
-
-- Giữ nguyên split train/test do MANUS-HaGRID cung cấp.
-- Chỉ tách validation từ train; không chuyển mẫu test vào train/validation.
-- Nếu cùng `source_image_id` hoặc cùng ảnh xuất hiện dưới nhiều dạng, giữ các bản liên quan trong cùng split.
-- Chọn lớp và số lượng mẫu cân bằng trên train/validation; không dùng test để chọn ngưỡng, gamma hoặc tham số model.
-- Mọi phương pháp phải dùng cùng danh sách `hand_rgb` và cùng split để so sánh.
-
-## 6. Chức năng của từng file trong `src/`
-
-### `__init__.py`
-
-Đánh dấu `src` là một Python package. File này chỉ chứa thông tin package, không chứa thuật toán xử lý ảnh. Nhờ đó các module có thể được import rõ ràng, ví dụ:
-
-```python
-from src.preprocessing import preprocess_image
-from src.segmentation import hsv_segmentation
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
 ```
 
-### `config.py`
+Nếu chưa có lệnh `hf`, cài Hugging Face CLI:
 
-Chứa các cấu hình dùng chung:
-
-- Danh sách label.
-- Kích thước ảnh.
-- Ngưỡng segmentation.
-- Tham số gamma.
-- Đường dẫn dữ liệu.
-- Tên phương pháp đang sử dụng.
-
-Không đặt thuật toán chính trong file này.
-
-### `data_utils.py`
-
-Đọc shard MANUS-HaGRID, metadata, nhãn và ảnh `hand_rgb` thuộc `dataset.py`. Các tiện ích tổng quát khác chỉ dùng khi cần.
-
-### `preprocessing.py`
-
-Phụ trách tiền xử lý:
-
-- Resize.
-- Chuyển đổi BGR/RGB, HSV và Lab.
-- Median/Gaussian filtering.
-- Gamma correction hoặc adaptive gamma.
-- Contrast enhancement.
-- Biến đổi hình học như crop, rotation hoặc scaling.
-
-### `augmentation.py`
-
-Tạo thêm biến thể từ ảnh BGR uint8 thuộc tập train:
-
-- `random_rotate()`: xoay ngẫu nhiên, mặc định từ -15 đến 15 độ.
-- `random_translate()`: dịch chuyển, mặc định tối đa 20 pixel theo mỗi trục.
-- `random_scale()`: phóng to/thu nhỏ quanh tâm, mặc định từ 0.9 đến 1.1.
-- `random_shear()`: shear ngang, mặc định từ -0.15 đến 0.15.
-- `random_flip()`: chỉ lật ngang, xác suất mặc định 0.5.
-- `augment_image()`: chọn một phép hình học trong bốn phép đầu, sau đó có thể lật ngang. Tham số `seed` giúp tái tạo kết quả.
-
-Các hàm giữ nguyên kích thước, thứ tự màu BGR và kiểu uint8 của ảnh. Phần ngoài ảnh được đệm đen khi biến đổi hình học. Xem quy trình sử dụng ở mục 10.
-
-### `segmentation.py`
-
-Phụ trách tách và định vị bàn tay:
-
-- HSV skin-color segmentation.
-- Lab + K-means segmentation.
-- Binary mask.
-- Morphological opening/closing.
-- Hole filling.
-- Connected-component labeling.
-- Contour detection.
-- Bounding box và hand crop.
-
-### `features.py`
-
-Phụ trách trích xuất đặc trưng:
-
-- Area.
-- Perimeter.
-- Centroid.
-- Aspect ratio.
-- Extent.
-- Solidity.
-- Convex hull.
-- Hu moments.
-- HOG nếu nhóm sử dụng.
-
-### `recognition.py`
-
-Phụ trách nhận dạng cổ điển:
-
-- Feature scaling.
-- kNN.
-- SVM.
-- Train, predict và lưu model.
-
-### `evaluation.py`
-
-Phụ trách đánh giá:
-
-- IoU của mask.
-- Precision, recall và F1.
-- Accuracy và macro-F1.
-- Confusion matrix.
-- Runtime/FPS.
-- Error analysis.
-
-### `pipeline.py`
-
-Ghép các module thành pipeline hoàn chỉnh:
-
-```text
-image
-  -> preprocessing
-  -> segmentation
-  -> localization
-  -> feature extraction
-  -> recognition
-  -> evaluation
+```powershell
+python -m pip install -U huggingface_hub
 ```
 
-Không nên viết lại toàn bộ thuật toán trong `pipeline.py`; file này chỉ điều phối các hàm từ module khác.
+Tải shard và metadata cần thiết vào thư mục bị Git bỏ qua:
 
-## 7. Ba notebook theo người phụ trách
-
-Nhóm giữ ba notebook, mỗi notebook có một người phụ trách. Các thuật toán tái sử dụng đặt trong `src/`; notebook chứa cấu hình thí nghiệm, hình minh họa, bảng kết quả và phân tích của người phụ trách.
-
-### `01_person1_hsv_v_gamma.ipynb` — Người 1
-
-- Kiểm tra nhãn và hiển thị các ảnh `hand_rgb` crop mẫu.
-- Minh họa BGR/RGB, kênh HSV và kênh V.
-- So sánh adaptive gamma bật/tắt trên nhánh HSV-V, giữ cùng ngưỡng và cùng split; kết luận chỉ giới hạn cho nhánh này.
-- Thực hiện HSV-V → mask → morphology → contour → Hu/đặc trưng hình học → SVM.
-- Phần Canny chung: khảo sát các ngưỡng thấp/cao.
-
-### `02_person2_lab_kmeans.ipynb` — Người 2
-
-- Chuyển Lab và thử K-means với K=2, 3, 4, 5; dùng quy tắc chọn cụm cố định, không chọn bằng mắt riêng cho từng ảnh.
-- Thực hiện Lab → mask → morphology → contour → Hu/đặc trưng hình học → SVM.
-- So sánh Median/Gaussian filtering và ghi ảnh hưởng lên mask.
-- Phần Canny chung: khảo sát closing và lọc connected components.
-
-### `03_person3_hog_canny.ipynb` — Người 3
-
-- Tạo baseline HOG trên crop grayscale → SVM.
-- Tích hợp contour Canny → Hu/đặc trưng hình học → SVM thành hướng thứ tư.
-- Phần Canny chung: tạo contour/mask, chạy phân loại và tổng hợp kết quả.
-- So sánh bốn hướng trên cùng ảnh `hand_rgb`, split và metric; phân tích confusion matrix và lỗi.
-
-Các hướng HSV-V, Lab-K-means và Canny dùng Hu Moments/đặc trưng hình học; hướng baseline dùng HOG. Cùng dùng SVM giúp so sánh nhất quán hơn. Đầu vào giữa kỳ đã là ảnh crop từ bbox MANUS; nhóm chưa đánh giá detector.
-
-## 8. Quy tắc làm việc nhóm
-
-- Không sửa trực tiếp code của người khác nếu chưa trao đổi.
-- Mỗi thành viên có thể dùng branch riêng:
-  - `feature/data-preprocessing`
-  - `feature/segmentation`
-  - `feature/recognition`
-- Commit thường xuyên với nội dung rõ ràng, ví dụ:
-
-```text
-[DATA] load MANUS hand_rgb samples
-[PREPROCESS] add adaptive gamma
-[SEGMENT] add HSV mask
-[FEATURE] add Hu moments
-[MODEL] add SVM training
+```powershell
+hf download QFun/MANUS-HaGRID --repo-type dataset `
+  --include "data/hagrid_v1/train/*.tar" `
+  --include "data/hagrid_v1/test/*.tar" `
+  --include "metadata/hagrid_v1_manifest.parquet" `
+  --include "HaGRID_V1_train_prompt.jsonl" `
+  --local-dir "data/manus_hagrid"
 ```
 
-- Không commit các shard MANUS-HaGRID dung lượng lớn lên repository.
-- Ghi nguồn, phiên bản, lớp được chọn và hướng dẫn tải dataset trong README.
-- Kết quả thí nghiệm phải có thể tái tạo từ notebook, cấu hình và split đã ghi lại.
+Không cần giải nén `.tar`. Sau khi tải, kiểm tra thư mục `data/manus_hagrid` có shard train/test và metadata. Đọc điều khoản sử dụng trên dataset card trước khi chia sẻ dữ liệu.
 
-## 9. Quy trình chạy giữa kỳ
+## Chạy notebook
 
-```text
-1. Đọc metadata và kiểm tra các lớp like, dislike, stop, ok, no_gesture
-2. Đọc `hand_rgb`; giữ split train/test chính thức
-3. Lọc mẫu thiếu hand crop và tạo validation từ train
-4. So sánh preprocessing cần thiết: hệ màu, gamma, filtering và resize
-5. Chạy HSV-V segmentation, morphology, contour và Hu/đặc trưng hình học
-6. Chạy Lab K-means segmentation, morphology, contour và Hu/đặc trưng hình học
-7. Chạy HOG trên crop grayscale làm baseline
-8. Chạy Canny, nối biên, contour, Hu/đặc trưng hình học
-9. Huấn luyện cùng loại SVM và đánh giá macro-F1/confusion matrix
-10. Phân tích các mẫu test đúng/sai và ghi nhận hạn chế khi chuyển sang webcam
+```powershell
+python -m notebook
 ```
 
-Các hướng giữa kỳ là nhận dạng cổ điển, không dùng CNN làm mô hình chính. Webcam real-time, temporal smoothing và điều khiển PowerPoint thuộc phần phát triển sau.
+Mở notebook từ thư mục repo và chọn **Restart Kernel → Run All**. Lần chạy đầu có thể lâu do đọc shard, crop ảnh và khảo sát tham số. Nếu vừa thay đổi mã trong `src`, restart kernel để Python nạp module mới. Lưu notebook sau khi chạy để output phản ánh mã hiện tại.
 
-## 10. Tăng cường dữ liệu (augmentation)
+## Ba hướng thực nghiệm
 
-Augmentation là phần tùy chọn và chỉ áp dụng trên `hand_rgb` thuộc tập train sau khi đã cố định split. Giữ ảnh gốc và tạo biến thể trong bộ nhớ; không lưu biến thể vào `data/`.
+| Notebook | Pipeline xử lý ảnh | Baseline raw pixel |
+|---|---|---|
+| 01 – Người 1 | HSV/V → gamma bật/tắt → Region Growing → morphology → HOG trên mask | Raw HSV |
+| 02 – Người 2 | Lab → K-means → morphology; so sánh mask cơ bản và lọc chroma → HOG trên mask | Raw Lab |
+| 03 – Người 3 | HOG trực tiếp trên ảnh xám; Canny → mask → HOG | Raw RGB và raw gray |
 
-- Không lật dọc hoặc xoay 180 độ mà giữ nguyên nhãn, vì có thể đổi `like` thành `dislike`.
-- Kiểm tra ảnh sau biến đổi để chắc chắn ngón tay còn đủ và nhãn vẫn đúng.
-- Lật ngang có thể đổi tay trái/phải; chỉ dùng nếu không ảnh hưởng mục tiêu phân loại.
-- Ghi lại phép biến đổi, tham số và seed để tái tạo thí nghiệm.
+Baseline raw resize crop về 32×32, chuyển sang hệ màu tương ứng, trải phẳng và chuẩn hóa pixel. Baseline không dùng phân đoạn hoặc HOG. Mỗi pipeline thử SVM, kNN và Softmax; tham số chọn trên validation trước khi đánh giá test.
 
-```python
-from src.augmentation import augment_image
+### HOG và hình trực quan
 
-# image là ảnh hand_rgb đã đọc thành mảng BGR uint8.
-augmented_images = [augment_image(image, seed=42 + i) for i in range(3)]
-```
+Notebook khảo sát kích thước ảnh, cell và số bin. `8 bin` là cấu hình thử nghiệm bổ sung; cấu hình tham chiếu theo lab là **9 bin, cell 8×8 pixel, block 2×2 cell**. Các cell trực quan vẽ hướng gradient theo cell để minh họa; descriptor huấn luyện vẫn do `cv2.HOGDescriptor` tính.
 
-Không augmentation validation hoặc test. Nếu dùng augmentation, báo riêng số lượng mẫu gốc và biến thể.
+## Đánh giá và giới hạn
 
-## 11. Cách chạy package
+- Dùng macro-F1 trên validation để chọn cấu hình; không dùng test để tune.
+- Báo cáo accuracy, macro-F1, confusion matrix, lỗi theo lớp và thời gian xử lý.
+- Phân tích riêng trường hợp `other` bị nhận thành cử chỉ điều khiển.
+- Không có mask ground truth nên không báo IoU/Dice; nhận xét mask bằng ảnh là đánh giá định tính.
+- Thời gian đo trên ảnh đã crop bbox, chưa gồm webcam hoặc phát hiện tay trên ảnh toàn cảnh.
+- Foreground ratio hỗ trợ quan sát mask, không thay thế metric phân đoạn có ground truth.
 
-Các lệnh nên được chạy từ thư mục gốc `hand_gesture_project/`.
+## Trước khi đưa kết quả vào báo cáo
 
-Ví dụ chạy pipeline:
+Output đã lưu có thể thuộc lần chạy cũ. Sau khi mã, dữ liệu hoặc tham số thay đổi, restart kernel và chạy lại notebook liên quan; kiểm tra các cell raw pixel, HOG và bảng tổng hợp cuối không lỗi. Chỉ trích số liệu từ lần chạy hiện tại.
 
-```bash
-python -m src.pipeline
-```
+Notebook 01 có phép đối chứng gamma on/off với cấu hình cố định để xem riêng ảnh hưởng gamma; bảng tune model riêng so sánh các hệ thống đã chọn tham số riêng. Không quy chênh lệch giữa hai pipeline cho riêng một bước nếu các bước khác cũng thay đổi.
 
-Nếu dùng import tương đối bên trong package, ví dụ:
+## Hướng phát triển cuối kỳ
 
-```python
-from .preprocessing import preprocess_image
-```
-
-thì không nên chạy trực tiếp bằng `python src/pipeline.py`; hãy chạy bằng dạng module `python -m src.pipeline`.
-
-## 12. Checklist trước khi nộp code giữa kỳ
-
-- [ ] `data/` chỉ chứa dataset MANUS-HaGRID đã tải về.
-- [ ] Đầu vào là `hand_rgb` crop; đã lọc sample thiếu ảnh crop.
-- [ ] Đã giữ split train/test chính thức và tạo validation từ train.
-- [ ] Bốn hướng dùng cùng ảnh đầu vào, split và classifier SVM.
-- [ ] Có minh họa kênh màu/chuyển đổi BGR-RGB, HSV/Lab/grayscale.
-- [ ] Có thử adaptive gamma bật/tắt trên nhánh HSV-V và báo cáo kết quả.
-- [ ] Có thử filtering/noise reduction và resize.
-- [ ] Có morphology, segmentation, contour, Hu/đặc trưng hình học và HOG.
-- [ ] Có macro-F1, confusion matrix và error analysis.
-- [ ] Không báo IoU/Dice nếu chưa có mask ground truth.
-- [ ] Không commit dataset shards lên GitHub.
-- [ ] Có hướng dẫn chạy ba notebook.
-
+Nhóm dự kiến thử CNN/đặc trưng học sâu, rồi xây dựng luồng webcam gồm phát hiện và crop bàn tay, phân loại, ổn định dự đoán qua nhiều frame và ánh xạ nhãn sang thao tác slide. Cần kiểm thử trên video độc lập với nhiều người, điều kiện sáng và phông nền; đánh giá độ chính xác, độ trễ và lệnh kích hoạt nhầm.

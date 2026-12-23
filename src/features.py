@@ -1,205 +1,259 @@
-"""Trích xuất đặc trưng HOG, Canny và gamma-Otsu của Người 3."""
-
-from typing import Tuple
-
+from typing import Iterable, Tuple
 import cv2
 import numpy as np
-from skimage.feature import hog
-
-
-DEFAULT_HOG_SIZE = (128, 128)
-DEFAULT_HOG_CELL_SIZE = (8, 8)
-DEFAULT_HOG_CELLS_PER_BLOCK = (2, 2)
-DEFAULT_HOG_ORIENTATIONS = 9
-
 SHAPE_FEATURE_NAMES = (
-    "hu_1", "hu_2", "hu_3", "hu_4", "hu_5", "hu_6", "hu_7",
-    "area_ratio", "perimeter_ratio", "aspect_ratio", "extent", "solidity",
-    "centroid_x", "centroid_y",
+    "area_ratio",
+    "perimeter_normalized",
+    "bbox_aspect_ratio",
+    "extent",
+    "solidity",
+    "centroid_x_normalized",
+    "centroid_y_normalized",
+    "foreground_ratio",
+    "segmentation_failed",
 )
 
 
-def to_grayscale(image: np.ndarray, color_order: str = "BGR") -> np.ndarray:
-    """Đổi ảnh BGR/RGB uint8 sang grayscale; giữ nguyên nếu ảnh đã là grayscale."""
-    if not isinstance(image, np.ndarray) or image.size == 0:
-        raise ValueError("image must be a non-empty NumPy array.")
+def _validate_image(image: np.ndarray) -> np.ndarray:
+    if image is None:
+        raise ValueError("image không được là None.")
+    image = np.asarray(image)
+    if image.size == 0 or image.ndim not in (2, 3):
+        raise ValueError("image phải là ảnh xám HxW hoặc ảnh màu HxWx3.")
+    if image.ndim == 3 and image.shape[2] != 3:
+        raise ValueError("Ảnh màu phải có đúng 3 kênh BGR.")
     if image.dtype != np.uint8:
-        raise ValueError("image must use uint8 pixel values.")
-    if image.ndim == 2:
-        return image
-    if image.ndim != 3 or image.shape[2] != 3:
-        raise ValueError("image must have shape HxW or HxWx3.")
-
-    conversions = {"BGR": cv2.COLOR_BGR2GRAY, "RGB": cv2.COLOR_RGB2GRAY}
-    order = color_order.upper()
-    if order not in conversions:
-        raise ValueError("color_order must be 'BGR' or 'RGB'.")
-    return cv2.cvtColor(image, conversions[order])
+        raise TypeError("image phải có dtype=np.uint8.")
+    return image
 
 
-def resize_grayscale_preserving_aspect(
-    gray: np.ndarray,
-    size: Tuple[int, int] = DEFAULT_HOG_SIZE,
+def _to_binary_mask(mask: np.ndarray) -> np.ndarray:
+    mask = _validate_image(mask)
+    if mask.ndim == 3:
+        mask = cv2.cvtColor(mask, cv2.COLOR_BGR2GRAY)
+    return np.where(mask > 0, 255, 0).astype(np.uint8)
+
+
+def _resize_with_padding(
+    image: np.ndarray,
+    image_size: Tuple[int, int],
+    interpolation: int,
 ) -> np.ndarray:
-    """Giữ tỷ lệ ảnh trong kích thước ``(rộng, cao)`` và đệm phần còn trống ở giữa."""
-    if not isinstance(gray, np.ndarray) or gray.ndim != 2 or gray.size == 0:
-        raise ValueError("gray must be a non-empty 2D NumPy array.")
-    if gray.dtype != np.uint8:
-        raise ValueError("gray must use uint8 pixel values.")
-    if len(size) != 2 or any(not isinstance(value, (int, np.integer)) or value <= 0 for value in size):
-        raise ValueError("size must contain positive integer (width, height).")
-
-    target_width, target_height = map(int, size)
-    source_height, source_width = gray.shape
-    scale = min(target_width / source_width, target_height / source_height)
-    resized_width = max(1, min(target_width, round(source_width * scale)))
-    resized_height = max(1, min(target_height, round(source_height * scale)))
-    interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
-    resized = cv2.resize(gray, (resized_width, resized_height), interpolation=interpolation)
-
+    target_width, target_height = image_size
+    if target_width <= 0 or target_height <= 0:
+        raise ValueError("image_size phải gồm width, height dương.")
+    height, width = image.shape[:2]
+    scale = min(target_width / width, target_height / height)
+    resized_width = max(1, int(round(width * scale)))
+    resized_height = max(1, int(round(height * scale)))
+    resized = cv2.resize(image, (resized_width, resized_height), interpolation=interpolation)
     canvas = np.zeros((target_height, target_width), dtype=np.uint8)
-    x_offset = (target_width - resized_width) // 2
-    y_offset = (target_height - resized_height) // 2
-    canvas[y_offset:y_offset + resized_height, x_offset:x_offset + resized_width] = resized
+    x = (target_width - resized_width) // 2
+    y = (target_height - resized_height) // 2
+    canvas[y:y + resized_height, x:x + resized_width] = resized
     return canvas
+
+
+def compute_shape_features(mask: np.ndarray) -> np.ndarray:
+    binary = _to_binary_mask(mask)
+    height, width = binary.shape
+    contours, _ = cv2.findContours(
+        binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )
+    contours = [contour for contour in contours if cv2.contourArea(contour) > 0]
+    if not contours:
+        failed = np.zeros(len(SHAPE_FEATURE_NAMES), dtype=np.float32)
+        failed[-1] = 1.0
+        return failed
+    contour = max(contours, key=cv2.contourArea)
+    area = float(cv2.contourArea(contour))
+    perimeter = float(cv2.arcLength(contour, closed=True))
+    x, y, box_width, box_height = cv2.boundingRect(contour)
+    box_area = max(1, box_width * box_height)
+    hull_area = max(1.0, float(cv2.contourArea(cv2.convexHull(contour))))
+    moments = cv2.moments(contour)
+    if abs(moments["m00"]) > 1e-12:
+        centroid_x = moments["m10"] / moments["m00"] / max(1, width)
+        centroid_y = moments["m01"] / moments["m00"] / max(1, height)
+    else:
+        centroid_x = centroid_y = 0.0
+    geometry = np.asarray(
+        [
+            area / max(1, height * width),
+            perimeter / max(1, 2 * (height + width)),
+            box_width / max(1, box_height),
+            area / box_area,
+            area / hull_area,
+            centroid_x,
+            centroid_y,
+            cv2.countNonZero(binary) / max(1, binary.size),
+            0.0,
+        ],
+        dtype=np.float32,
+    )
+    return geometry
 
 
 def extract_hog_features(
     image: np.ndarray,
-    image_size: Tuple[int, int] = DEFAULT_HOG_SIZE,
-    cell_size: Tuple[int, int] = DEFAULT_HOG_CELL_SIZE,
-    cells_per_block: Tuple[int, int] = DEFAULT_HOG_CELLS_PER_BLOCK,
-    orientations: int = DEFAULT_HOG_ORIENTATIONS,
-    block_norm: str = "L2-Hys",
-    color_order: str = "BGR",
+    input_mode: str = "gray",
+    image_size: Tuple[int, int] = (128, 128),
+    orientations: int = 9,
+    pixels_per_cell: Tuple[int, int] = (8, 8),
+    cells_per_block: Tuple[int, int] = (2, 2),
 ) -> np.ndarray:
-    """Trích HOG bằng cùng các tham số cell, block và bins trong bài lab.
-
-    Mỗi phiếu histogram được cân theo độ lớn gradient. Chuẩn hóa block giúp
-    giảm ảnh hưởng của thay đổi độ sáng/tương phản cục bộ.
-    """
-    gray = resize_grayscale_preserving_aspect(to_grayscale(image, color_order), image_size)
-    if len(cell_size) != 2 or any(not isinstance(value, (int, np.integer)) or value <= 0 for value in cell_size):
-        raise ValueError("cell_size must contain two positive integers.")
-    if len(cells_per_block) != 2 or any(not isinstance(value, (int, np.integer)) or value <= 0 for value in cells_per_block):
-        raise ValueError("cells_per_block must contain two positive integers.")
+    image = _validate_image(image)
+    mode = input_mode.lower()
+    if mode not in ("gray", "value", "mask"):
+        raise ValueError("input_mode phải là 'gray', 'value' hoặc 'mask'.")
     if not isinstance(orientations, int) or orientations <= 0:
-        raise ValueError("orientations must be a positive integer.")
-    if block_norm not in {"L1", "L1-sqrt", "L2", "L2-Hys"}:
-        raise ValueError("block_norm must be L1, L1-sqrt, L2, or L2-Hys.")
-
-    target_width, target_height = map(int, image_size)
-    cell_width, cell_height = map(int, cell_size)
-    block_width = cell_width * int(cells_per_block[1])
-    block_height = cell_height * int(cells_per_block[0])
-    if (
-        block_width > target_width
-        or block_height > target_height
-        or target_width % cell_width
-        or target_height % cell_height
-    ):
-        raise ValueError("image_size must contain whole cells and fit at least one HOG block.")
-
-    features = hog(
-        gray.astype(np.float32) / 255.0,
-        orientations=orientations,
-        pixels_per_cell=(cell_height, cell_width),
-        cells_per_block=tuple(map(int, cells_per_block)),
-        block_norm=block_norm,
-        visualize=False,
-        transform_sqrt=False,
-        feature_vector=True,
-        channel_axis=None,
-    )
-    return np.asarray(features, dtype=np.float32)
-
-
-def extract_shape_features(mask: np.ndarray) -> np.ndarray:
-    """Trả về 7 moment Hu dạng log và 7 đặc trưng hình học đã chuẩn hóa."""
-    if not isinstance(mask, np.ndarray) or mask.ndim != 2 or mask.size == 0:
-        raise ValueError("mask must be a non-empty 2D NumPy array.")
-    binary = np.where(mask > 0, 255, 0).astype(np.uint8)
-    contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    contours = [contour for contour in contours if cv2.contourArea(contour) > 0]
-    if not contours:
-        raise ValueError("No non-empty contour found in mask.")
-
-    contour = max(contours, key=cv2.contourArea)
-    height, width = binary.shape
-    area = float(cv2.contourArea(contour))
-    perimeter = float(cv2.arcLength(contour, True))
-    x, y, box_width, box_height = cv2.boundingRect(contour)
-    moments = cv2.moments(contour)
-    if moments["m00"] == 0:
-        raise ValueError("Contour has zero spatial moment.")
-
-    hu = cv2.HuMoments(moments).reshape(-1)
-    hu_log = -np.sign(hu) * np.log10(np.maximum(np.abs(hu), 1e-30))
-    hull_area = float(cv2.contourArea(cv2.convexHull(contour)))
-    geometry = np.array(
-        [
-            area / (height * width),
-            perimeter / (2.0 * (height + width)),
-            box_width / box_height,
-            area / (box_width * box_height),
-            area / hull_area if hull_area > 0 else 0.0,
-            (moments["m10"] / moments["m00"]) / width,
-            (moments["m01"] / moments["m00"]) / height,
-        ],
-        dtype=np.float64,
-    )
-    return np.concatenate((hu_log, geometry)).astype(np.float32)
-
-
-def extract_canny_shape_features(
-    image: np.ndarray,
-    low_threshold: int = 80,
-    high_threshold: int = 160,
-    **segmentation_options,
-) -> np.ndarray:
-    """Chạy Canny và trích Hu/hình học; mask rỗng được biểu diễn bằng vector 0."""
-    if not isinstance(image, np.ndarray) or image.ndim not in (2, 3) or image.size == 0:
-        raise ValueError("image must be a non-empty grayscale or BGR image.")
-    if image.ndim == 3 and image.shape[2] != 3:
-        raise ValueError("color image must have three channels.")
-    if image.ndim == 2:
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-
-    if __package__:
-        from .segmentation import edge_based_segmentation
+        raise ValueError("orientations phải là số nguyên dương.")
+    if mode == "mask":
+        feature_image = _to_binary_mask(image)
+        interpolation = cv2.INTER_NEAREST
+    elif mode == "value":
+        if image.ndim != 3:
+            raise ValueError("input_mode='value' yêu cầu ảnh màu BGR.")
+        feature_image = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 2]
+        interpolation = cv2.INTER_AREA
     else:
-        from segmentation import edge_based_segmentation
-
-    result = edge_based_segmentation(
-        image,
-        low_threshold=low_threshold,
-        high_threshold=high_threshold,
-        **segmentation_options,
+        feature_image = (
+            cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            if image.ndim == 3
+            else image
+        )
+        interpolation = cv2.INTER_AREA
+    cell_width, cell_height = map(int, pixels_per_cell)
+    cells_x, cells_y = map(int, cells_per_block)
+    window_width, window_height = map(int, image_size)
+    if min(cell_width, cell_height, cells_x, cells_y) <= 0:
+        raise ValueError("pixels_per_cell và cells_per_block phải dương.")
+    if window_width % cell_width or window_height % cell_height:
+        raise ValueError("image_size phải chia hết cho pixels_per_cell.")
+    block_width = cell_width * cells_x
+    block_height = cell_height * cells_y
+    if window_width < block_width or window_height < block_height:
+        raise ValueError("image_size nhỏ hơn kích thước một HOG block.")
+    feature_image = _resize_with_padding(
+        feature_image, (window_width, window_height), interpolation
     )
-    if cv2.countNonZero(result["mask"]) == 0:
-        return np.zeros(len(SHAPE_FEATURE_NAMES), dtype=np.float32)
-    return extract_shape_features(result["mask"])
+    descriptor = cv2.HOGDescriptor(
+        (window_width, window_height),
+        (block_width, block_height),
+        (cell_width, cell_height),
+        (cell_width, cell_height),
+        orientations,
+    )
+    vector = descriptor.compute(feature_image)
+    if vector is None:
+        raise RuntimeError("OpenCV không tạo được HOG descriptor.")
+    return vector.reshape(-1).astype(np.float32)
 
 
-def extract_gamma_shape_features(
-    image: np.ndarray,
-    gamma: float = 0.8,
-    foreground: str = "bright",
-    **segmentation_options,
+def extract_hog_features_batch(
+    images: Iterable[np.ndarray], **hog_parameters
 ) -> np.ndarray:
-    """Trích Hu/hình học sau gamma, Otsu và morphology."""
-    gray = to_grayscale(image)
-    if __package__:
-        from .segmentation import gamma_otsu_segmentation
-    else:
-        from segmentation import gamma_otsu_segmentation
+    vectors = [extract_hog_features(image, **hog_parameters) for image in images]
+    if not vectors:
+        raise ValueError("images không được rỗng.")
+    lengths = {vector.size for vector in vectors}
+    if len(lengths) != 1:
+        raise ValueError("Các ảnh tạo descriptor HOG có độ dài không đồng nhất.")
+    return np.vstack(vectors).astype(np.float32)
 
-    result = gamma_otsu_segmentation(
-        gray,
-        gamma=gamma,
-        foreground=foreground,
-        **segmentation_options,
+
+def extract_raw_pixel_features(
+    image: np.ndarray,
+    image_size: Tuple[int, int] = (32, 32),
+) -> np.ndarray:
+    image = _validate_image(image)
+    if image.ndim != 3:
+        raise ValueError("Baseline pixel yêu cầu ảnh màu BGR.")
+    width, height = map(int, image_size)
+    if width <= 0 or height <= 0:
+        raise ValueError("image_size phải gồm width, height dương.")
+    interpolation = (
+        cv2.INTER_AREA
+        if width < image.shape[1] or height < image.shape[0]
+        else cv2.INTER_LINEAR
     )
-    if cv2.countNonZero(result["mask"]) == 0:
-        return np.zeros(len(SHAPE_FEATURE_NAMES), dtype=np.float32)
-    return extract_shape_features(result["mask"])
+    resized = cv2.resize(image, (width, height), interpolation=interpolation)
+    return resized.astype(np.float32).reshape(-1) / 255.0
+
+
+def extract_raw_hsv_pixel_features(
+    image: np.ndarray,
+    image_size: Tuple[int, int] = (32, 32),
+) -> np.ndarray:
+    image = _validate_image(image)
+    if image.ndim != 3:
+        raise ValueError("Baseline HSV yêu cầu ảnh màu BGR đầu vào.")
+    width, height = map(int, image_size)
+    if width <= 0 or height <= 0:
+        raise ValueError("image_size phải gồm width, height dương.")
+    interpolation = (
+        cv2.INTER_AREA
+        if width < image.shape[1] or height < image.shape[0]
+        else cv2.INTER_LINEAR
+    )
+    resized = cv2.resize(image, (width, height), interpolation=interpolation)
+    hsv = cv2.cvtColor(resized, cv2.COLOR_BGR2HSV)
+    return hsv.astype(np.float32).reshape(-1) / 255.0
+
+
+def extract_raw_rgb_pixel_features(
+    image: np.ndarray,
+    image_size: Tuple[int, int] = (32, 32),
+) -> np.ndarray:
+    image = _validate_image(image)
+    if image.ndim != 3:
+        raise ValueError("Baseline RGB yêu cầu ảnh màu BGR đầu vào.")
+    width, height = map(int, image_size)
+    if width <= 0 or height <= 0:
+        raise ValueError("image_size phải gồm width, height dương.")
+    interpolation = (
+        cv2.INTER_AREA
+        if width < image.shape[1] or height < image.shape[0]
+        else cv2.INTER_LINEAR
+    )
+    resized = cv2.resize(image, (width, height), interpolation=interpolation)
+    rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+    return rgb.astype(np.float32).reshape(-1) / 255.0
+
+
+def extract_raw_lab_pixel_features(
+    image: np.ndarray,
+    image_size: Tuple[int, int] = (32, 32),
+) -> np.ndarray:
+    image = _validate_image(image)
+    if image.ndim != 3:
+        raise ValueError("Baseline Lab yêu cầu ảnh màu BGR đầu vào.")
+    width, height = map(int, image_size)
+    if width <= 0 or height <= 0:
+        raise ValueError("image_size phải gồm width, height dương.")
+    interpolation = (
+        cv2.INTER_AREA
+        if width < image.shape[1] or height < image.shape[0]
+        else cv2.INTER_LINEAR
+    )
+    resized = cv2.resize(image, (width, height), interpolation=interpolation)
+    lab = cv2.cvtColor(resized, cv2.COLOR_BGR2LAB)
+    return lab.astype(np.float32).reshape(-1) / 255.0
+
+
+def extract_raw_gray_pixel_features(
+    image: np.ndarray,
+    image_size: Tuple[int, int] = (32, 32),
+) -> np.ndarray:
+    image = _validate_image(image)
+    width, height = map(int, image_size)
+    if width <= 0 or height <= 0:
+        raise ValueError("image_size phải gồm width, height dương.")
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    interpolation = (
+        cv2.INTER_AREA
+        if width < gray.shape[1] or height < gray.shape[0]
+        else cv2.INTER_LINEAR
+    )
+    resized = cv2.resize(gray, (width, height), interpolation=interpolation)
+    return resized.astype(np.float32).reshape(-1) / 255.0
