@@ -16,6 +16,9 @@ from torch import nn
 from torchvision import models
 from ultralytics import YOLO
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+WEIGHTS_DIR = PROJECT_ROOT / "models"
+
 
 class KEYBDINPUT(ctypes.Structure):
     _fields_ = [
@@ -64,14 +67,14 @@ def parse_args():
     parser.add_argument(
         "--weights",
         type=Path,
-        default=Path.home() / "Downloads" / "best.pt",
-        help="Weight YOLO, mặc định là Downloads/best.pt",
+        default=WEIGHTS_DIR / "yolov8n_hand_512_best.pt",
+        help="Weight YOLO, mặc định trong thư mục models của project",
     )
     parser.add_argument(
         "--resnet-weights",
         type=Path,
-        default=Path.home() / "Downloads" / "resnet18_seed42_best.pt",
-        help="Weight ResNet18, mặc định là Downloads/resnet18_seed42_best.pt",
+        default=WEIGHTS_DIR / "resnet18_seed42_best.pt",
+        help="Weight ResNet18, mặc định trong thư mục models của project",
     )
     parser.add_argument("--camera", type=int, default=0, help="Chỉ số webcam")
     parser.add_argument("--imgsz", type=int, default=512, help="Kích thước YOLO inference")
